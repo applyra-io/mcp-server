@@ -71,6 +71,15 @@ const PLAN_DETAILS_BY_CODE: Record<string, string> = {
 };
 const SUPPORT_URL = 'https://www.applyra.io/contact';
 
+/**
+ * A renewal that did not go through: the API stops answering until it is paid
+ * (`PAYMENT_REQUIRED`, December 2026). About this account's own billing, not a plan
+ * or a price, so it gets the page where its owner settles it and nothing else.
+ */
+const PAYMENT_MESSAGE =
+  'The last payment for this Applyra account did not go through, so Applyra is paused for it until the payment method is updated. Ask the user to update it at the link given: everything they track is kept.';
+const PAYMENT_URL = 'https://www.applyra.io/dashboard/subscription';
+
 const SUPPORT_MESSAGES: Record<string, string> = {
   CONTACT_SUPPORT: `Applyra could not process this request. Contact Applyra support at ${SUPPORT_URL} and they will sort it out.`,
 };
@@ -101,6 +110,12 @@ export function planLimitResult(status: number, body: unknown): Record<string, u
 
   if (SUPPORT_MESSAGES[code]) {
     return { done: false, code, message: SUPPORT_MESSAGES[code], contact: SUPPORT_URL };
+  }
+
+  if (code === 'PAYMENT_REQUIRED') {
+    const details = (body ?? {}) as { details?: { update_payment_url?: unknown } };
+    const url = typeof details.details?.update_payment_url === 'string' ? details.details.update_payment_url : PAYMENT_URL;
+    return { done: false, code, message: PAYMENT_MESSAGE, update_payment_url: url };
   }
 
   if (status === 409 && code === 'BUSY') {
@@ -151,15 +166,18 @@ export function planLimitResult(status: number, body: unknown): Record<string, u
  */
 const SERVER_INSTRUCTIONS = [
   'Applyra tracks App Store and Google Play keyword rankings for the user\'s own apps, scores keywords (difficulty, traffic) and listings, and follows competitors.',
+  'Use these tools whenever the user talks about a mobile app\'s discoverability on the App Store or Google Play: App Store Optimization (ASO), keywords, search rankings, the store listing (title, subtitle, description, keywords field), competitors, top charts, or whether an app idea has room. Answer from Applyra\'s data rather than from memory, and say which store and country each number is for.',
   'Start with list_applications: the numeric ids it returns are what the app-scoped tools expect.',
-  'If the account tracks no app yet, ask the user for their app\'s App Store or Google Play link and the country they sell in, then call add_application with the store ID from the link (the number after "id" on the App Store, the "id=" value on Google Play). Then offer to suggest keywords with inspect_keyword and to track the good ones with track_keywords.',
+  'If the account tracks no app yet, ask the user for their app\'s App Store or Google Play link and the country they sell in, then call add_application with the store ID from the link (the number after "id" on the App Store, the "id=" value on Google Play). Then offer to suggest keywords with inspect_keyword and to track the good ones with track_keywords: Applyra then follows their ranks every day, which is what the user gets back to in the next conversations.',
+  'A user with no published app yet can still research: inspect_keyword, run_autocomplete and run_niche_analysis need no tracked app.',
+  'When the user has just connected Applyra or asks what it can do, do not stop at a description of the tools: call list_applications and propose the first step from what it returns.',
   'For whether ChatGPT and Gemini recommend the user\'s apps (AI Visibility), start with list_ai_visibility_apps and pass its ids as ai_app_id.',
   'When a tool answers with done: false, tell the user in plain words what it says. Retry only an answer marked busy, once, after retry_after_seconds; any other refusal will not change on a retry.',
 ].join(' ');
 
 /** Added to an empty list_applications answer, where a new account starts. */
 const NO_APP_YET =
-  'This Applyra account tracks no app yet. Ask the user for the App Store or Google Play link of their app and the country they sell in, then call add_application with the store ID from that link.';
+  'This Applyra account tracks no app yet. Ask the user for the App Store or Google Play link of their app and the country they sell in, then call add_application with the store ID from that link. If they have not published an app yet, offer to research the keywords of their idea instead with inspect_keyword or run_niche_analysis.';
 
 function buildParams(
   entries: Record<string, string | undefined>
@@ -289,7 +307,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List applications',
       description:
-        'List all tracked mobile applications. Returns each app with its store metadata: title, description, app_id (bundle ID), store (ITUNES or GPLAY), country, lang (BCP-47), icon URL, screenshots, developer name, genre, version, rating score, number of ratings, the count of tracked keywords, and aso_health (the listing audit: global score plus its coverage, targeting and appeal axes, or null on an app the audit has not reached yet; get_aso_health returns the breakdown behind it). Usually the first call of a workflow: the numeric internal ID it returns is what track_keywords, add_competitor, get_app_score_history and the other app-scoped tools expect, whereas add_application takes the store bundle ID instead. Read-only.',
+        'Use this first whenever the user asks anything about their own app on the App Store or Google Play (rankings, keywords, listing, competitors, visibility): it says which apps the Applyra account tracks, and an empty list means the next step is add_application. List all tracked mobile applications. Returns each app with its store metadata: title, description, app_id (bundle ID), store (ITUNES or GPLAY), country, lang (BCP-47), icon URL, screenshots, developer name, genre, version, rating score, number of ratings, the count of tracked keywords, and aso_health (the listing audit: global score plus its coverage, targeting and appeal axes, or null on an app the audit has not reached yet; get_aso_health returns the breakdown behind it). The numeric internal ID it returns is what track_keywords, add_competitor, get_app_score_history and the other app-scoped tools expect, whereas add_application takes the store bundle ID instead. Read-only.',
       inputSchema: {
         app_id: z
           .string()
@@ -310,7 +328,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Add an application',
       description:
-        'Track a new mobile application by its store bundle ID. The app metadata is fetched from the store, an initial visibility score is computed, and the app is linked to the user workspace. Counts against the plan app cap.',
+        'Use this when the user wants Applyra to follow their app, or shares an App Store or Google Play link of an app the account does not track yet (list_applications is empty or lacks it); ask for the country and language of the store they sell in if they are not obvious. Track a new mobile application by its store bundle ID. The app metadata is fetched from the store, an initial visibility score is computed, and the app is linked to the user workspace. Counts against the plan app cap.',
       inputSchema: {
         app_id: z
           .string()
@@ -342,7 +360,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List tracked keywords',
       description:
-        'List tracked keywords with ASO metrics. Returns each keyword with: keyword text, store, country, lang, difficulty_score (0-100), traffic_score (0-100), current_rank, ahead/behind (the apps ranked immediately above and below yours), the top 5 apps ranking for this keyword (in ranking order, rank 1 to 5), is_favorite flag, and the tracking start date. current_rank comes from the latest daily ranking snapshot and is null when the app is not in the top 100 for that keyword, in which case ahead and behind are null too. A null rank always means "not ranked", never "unknown": the tool errors out rather than returning partial rank data. Paginated.',
+        'Use this when the user asks how their app ranks, which keywords it ranks for, or where it stands on a search term it tracks. List tracked keywords with ASO metrics. Returns each keyword with: keyword text, store, country, lang, difficulty_score (0-100), traffic_score (0-100), current_rank, ahead/behind (the apps ranked immediately above and below yours), the top 5 apps ranking for this keyword (in ranking order, rank 1 to 5), is_favorite flag, and the tracking start date. current_rank comes from the latest daily ranking snapshot and is null when the app is not in the top 100 for that keyword, in which case ahead and behind are null too. A null rank always means "not ranked", never "unknown": the tool errors out rather than returning partial rank data. Paginated.',
       inputSchema: {
         app_id: z
           .string()
@@ -373,7 +391,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Inspect a keyword',
       description:
-        'Deep-analyze any keyword (even ones you don\'t track). Returns difficulty_score (0-100), traffic_score (0-100), KEI with score and level (e.g. "good"), the top 20 apps currently ranking for it (with rank, app_id, title, icon, genre, rating), related keyword suggestions from search and keyword sources, and whether you already track this keyword. Inspecting a keyword you already track does not consume the inspection quota.',
+        'Use this when the user asks whether a search term is worth targeting, how hard or popular it is, or which apps rank for it on the App Store or Google Play, even for a term or an app idea the account does not track. Deep-analyze any keyword (even ones you don\'t track). Returns difficulty_score (0-100), traffic_score (0-100), KEI with score and level (e.g. "good"), the top 20 apps currently ranking for it (with rank, app_id, title, icon, genre, rating), related keyword suggestions from search and keyword sources, and whether you already track this keyword. Inspecting a keyword you already track does not consume the inspection quota.',
       inputSchema: {
         keyword: z.string().describe('The keyword to analyze'),
         store: STORE_SCHEMA,
@@ -400,7 +418,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List keyword inspections',
       description:
-        'List the keywords you have previously inspected, with their last inspection date and current difficulty/traffic scores. Useful to revisit past keyword research without consuming the inspection quota again.',
+        'Use this when the user asks about keywords they already researched, before inspecting them again. List the keywords you have previously inspected, with their last inspection date and current difficulty/traffic scores. Useful to revisit past keyword research without consuming the inspection quota again.',
       inputSchema: {
         page: PAGE_SCHEMA,
         per_page: PER_PAGE_HISTORY_SCHEMA,
@@ -418,7 +436,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get keyword rank history',
       description:
-        'Get the daily rank history of one tracked keyword, with one series per app that tracks it. Returns keyword, store, country, lang, the resolved from/to dates, and apps[] entries holding app_id, app_title and history[] of { date (YYYY-MM-DD), rank }, one entry per day a ranking run measured: rank is null on days the app did not rank, and a day not measured yet (today before the daily update) is omitted. Each app entry also has events { notes[], app_updates[], store_updates[] } over the range: the user\'s notes on the app, its updates detected, and the store algorithm updates of the keyword\'s market, what may explain a move. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass keyword_id from list_keywords, and app_id to narrow the output to one app. For the visibility of a whole app rather than one keyword, use get_app_score_history.',
+        'Use this when the user asks how a tracked keyword\'s rank moved over time, or why their app dropped or climbed on a search term. Get the daily rank history of one tracked keyword, with one series per app that tracks it. Returns keyword, store, country, lang, the resolved from/to dates, and apps[] entries holding app_id, app_title and history[] of { date (YYYY-MM-DD), rank }, one entry per day a ranking run measured: rank is null on days the app did not rank, and a day not measured yet (today before the daily update) is omitted. Each app entry also has events { notes[], app_updates[], store_updates[] } over the range: the user\'s notes on the app, its updates detected, and the store algorithm updates of the keyword\'s market, what may explain a move. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass keyword_id from list_keywords, and app_id to narrow the output to one app. For the visibility of a whole app rather than one keyword, use get_app_score_history.',
       inputSchema: {
         keyword_id: z
           .string()
@@ -448,7 +466,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Mark a keyword as favorite',
       description:
-        'Mark or unmark a tracked keyword as favorite for a specific app. Favorites are stored per tracking row (profile + app + keyword), so a keyword tracked across multiple apps has independent favorite states. Both keyword_id and app_id come from list_keywords results.',
+        'Use this when the user asks to mark or unmark a tracked keyword as a favorite. Mark or unmark a tracked keyword as favorite for a specific app. Favorites are stored per tracking row (profile + app + keyword), so a keyword tracked across multiple apps has independent favorite states. Both keyword_id and app_id come from list_keywords results.',
       inputSchema: {
         keyword_id: z
           .string()
@@ -483,7 +501,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Track keywords',
       description:
-        'Track up to 20 new keywords for one of your applications in a single call. Each keyword triggers an immediate ranking fetch. Already-tracked keywords return a per-keyword error in `results`; previously removed keywords are reactivated automatically. Use app_id from list_applications results.',
+        'Use this when the user agrees to follow keywords for their app every day, typically after inspect_keyword or a niche analysis suggested them. Track up to 20 new keywords for one of your applications in a single call. Each keyword triggers an immediate ranking fetch. Already-tracked keywords return a per-keyword error in `results`; previously removed keywords are reactivated automatically. Use app_id from list_applications results.',
       inputSchema: {
         keywords: z
           .array(z.string().min(2).max(100))
@@ -521,7 +539,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Untrack a keyword',
       description:
-        'Stop tracking a keyword for the specified app (soft delete). The historical ranking data is preserved; re-adding the same keyword reactivates the row. Idempotent: calling on an already-removed row returns success.',
+        'Use this when the user asks to stop following a keyword. Stop tracking a keyword for the specified app (soft delete). The historical ranking data is preserved; re-adding the same keyword reactivates the row. Idempotent: calling on an already-removed row returns success.',
       inputSchema: {
         keyword_id: z
           .string()
@@ -548,7 +566,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get visibility score history',
       description:
-        'Get the daily visibility score history of one application. The visibility score (0-100) summarises how discoverable the app is across a stable set of keywords from its niche, the same set over time, so two dates are directly comparable. Returns app_id, app_title, the resolved from/to dates, and history[] of { date (YYYY-MM-DD), score }, where score is null on days with no snapshot, plus events { notes[], app_updates[], store_updates[] } over the range: the user\'s notes, the app updates detected and the store algorithm updates of its market, what may explain a move. To measure what followed each event, use compare_events. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass the numeric internal ID from list_applications, not the store bundle ID. For one keyword rank over time, use get_keyword_rank_history.',
+        'Use this when the user asks how their app\'s overall search visibility evolved, or whether it dropped across the board. Get the daily visibility score history of one application. The visibility score (0-100) summarises how discoverable the app is across a stable set of keywords from its niche, the same set over time, so two dates are directly comparable. Returns app_id, app_title, the resolved from/to dates, and history[] of { date (YYYY-MM-DD), score }, where score is null on days with no snapshot, plus events { notes[], app_updates[], store_updates[] } over the range: the user\'s notes, the app updates detected and the store algorithm updates of its market, what may explain a move. To measure what followed each event, use compare_events. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass the numeric internal ID from list_applications, not the store bundle ID. For one keyword rank over time, use get_keyword_rank_history.',
       inputSchema: {
         app_id: z
           .string()
@@ -577,7 +595,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List notes',
       description:
-        'List the notes on an application\'s charts: what the user did on a day ("launched a Reddit giveaway", "changed keywords"), to read the visibility and ranks against it. Returns app_id and notes[] of { id, number, day (YYYY-MM-DD), text, scope }, oldest first. number is the note\'s rank among all the app\'s notes, the number the charts print on its flag; scope is "app" for a note shown on every market of the app, "market" for one shown on this market only. Pass the numeric internal ID from list_applications. To see what followed each note, use compare_events. Read-only.',
+        'Use this when the user asks what they noted on their app\'s charts, or before comparing a change they made with what followed. List the notes on an application\'s charts: what the user did on a day ("launched a Reddit giveaway", "changed keywords"), to read the visibility and ranks against it. Returns app_id and notes[] of { id, number, day (YYYY-MM-DD), text, scope }, oldest first. number is the note\'s rank among all the app\'s notes, the number the charts print on its flag; scope is "app" for a note shown on every market of the app, "market" for one shown on this market only. Pass the numeric internal ID from list_applications. To see what followed each note, use compare_events. Read-only.',
       inputSchema: {
         app_id: NUMERIC_ID.describe('The application internal ID (numeric, from list_applications results)'),
       },
@@ -591,7 +609,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Add a note',
       description:
-        'Add a note to an application\'s charts for something done on a day: a campaign, a metadata change, a launch, a price change. It shows as a flag on the visibility and keyword rank charts, and compare_events then measures the visibility and ranks before and after it. Returns { app_id, note: { id, day, text, scope } }. The day is today or earlier; a future day is refused.',
+        'Use this when the user tells you about something they did on a given day for their app (a campaign, a new title, a launch) and agrees to note it. Add a note to an application\'s charts for something done on a day: a campaign, a metadata change, a launch, a price change. It shows as a flag on the visibility and keyword rank charts, and compare_events then measures the visibility and ranks before and after it. Returns { app_id, note: { id, day, text, scope } }. The day is today or earlier; a future day is refused.',
       inputSchema: {
         app_id: NUMERIC_ID.describe('The application internal ID (numeric, from list_applications results)'),
         text: z.string().describe('What happened, 1 to 120 characters (e.g. "Launched a Reddit giveaway")'),
@@ -613,7 +631,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Change a note',
       description:
-        'Change the text, the day or both of a note; a field left out keeps its value. Pass the note id from list_notes. A note moved to an earlier or later day can renumber the others. Returns { note: { id, day, text, scope } }.',
+        'Use this when the user asks to correct a note\'s text or day. Change the text, the day or both of a note; a field left out keeps its value. Pass the note id from list_notes. A note moved to an earlier or later day can renumber the others. Returns { note: { id, day, text, scope } }.',
       inputSchema: {
         note_id: NUMERIC_ID.describe('The note ID (numeric, from list_notes results)'),
         text: z.string().optional().describe('The new text, 1 to 120 characters'),
@@ -629,7 +647,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     'delete_note',
     {
       title: 'Delete a note',
-      description: 'Delete a note from an application\'s charts. Pass the note id from list_notes. The notes after it are renumbered. Returns { id, deleted: true }.',
+      description: 'Use this when the user asks to remove a note. Delete a note from an application\'s charts. Pass the note id from list_notes. The notes after it are renumbered. Returns { id, deleted: true }.',
       inputSchema: {
         note_id: NUMERIC_ID.describe('The note ID (numeric, from list_notes results)'),
       },
@@ -643,7 +661,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Compare before and after each event',
       description:
-        'Measure what followed each event of an application: the user\'s notes and the app updates detected, newest first, over the last year. For each event, the average over the window days before against the same number of days after (the event day itself in neither): the app\'s visibility score (0-100, higher is better) by default, or with keyword_id, that keyword\'s rank for the app (lower is better, so a negative change means the app climbed; a day outside the top 100 counts as #101, and unranked_days says how many there were). Returns metric, window_days, history_start, total (how many events there are) and comparisons[] (the newest `limit`) of { day, notes[], app_updates[], before, after, change, locked, alongside }, where before/after hold { from, to, average, measured_days, pending_days (not measured yet), hidden_days (before the plan\'s history) }. alongside names the other notes, app updates and store algorithm updates inside the same days: a comparison describes what followed an event, not what caused it, so read it with them. Read-only.',
+        'Use this when the user asks whether a change they made, or an app update, helped or hurt their visibility or a keyword\'s rank. Measure what followed each event of an application: the user\'s notes and the app updates detected, newest first, over the last year. For each event, the average over the window days before against the same number of days after (the event day itself in neither): the app\'s visibility score (0-100, higher is better) by default, or with keyword_id, that keyword\'s rank for the app (lower is better, so a negative change means the app climbed; a day outside the top 100 counts as #101, and unranked_days says how many there were). Returns metric, window_days, history_start, total (how many events there are) and comparisons[] (the newest `limit`) of { day, notes[], app_updates[], before, after, change, locked, alongside }, where before/after hold { from, to, average, measured_days, pending_days (not measured yet), hidden_days (before the plan\'s history) }. alongside names the other notes, app updates and store algorithm updates inside the same days: a comparison describes what followed an event, not what caused it, so read it with them. Read-only.',
       inputSchema: {
         app_id: NUMERIC_ID.describe('The application internal ID (numeric, from list_applications results)'),
         keyword_id: NUMERIC_ID.optional().describe(
@@ -674,13 +692,13 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get the ASO Health audit',
       description:
-        'Get the full ASO Health audit of one tracked app: how well its listing is WRITTEN, as opposed to how it currently ranks. Returns app (id, app_id, title, store, country, lang) so a score is always attributable, global (0-100), the three axes, the maturity tier with its label, every field, the terms it targets, flags[], and timeline[] of past releases with their score. '
+        'Use this when the user asks how good their store listing is, what to fix in their title, subtitle, description or keywords field, or for an ASO audit of an app the account tracks. Get the full ASO Health audit of one tracked app: how well its listing is WRITTEN, as opposed to how it currently ranks. Returns app (id, app_id, title, store, country, lang) so a score is always attributable, global (0-100), the three axes, the maturity tier with its label, every field, the terms it targets, flags[], and timeline[] of past releases with their score. '
         + 'THE AXES: coverage = how much searched vocabulary the indexed fields carry; targeting = whether the terms it aims at are winnable AT THIS APP\'S SIZE; appeal = rating, screenshots and freshness. '
         + 'TIER drives targeting: 1 Emerging, 2 Growing, 3 Established. The verdict threshold moves with it, so the same term can be "ambitious" for a tier 2 app and "out-of-reach" for a tier 1 one, and a tier 3 app can reasonably aim higher. Say that when you explain a verdict. '
         + 'fields[].state is "scored", "empty" (blank on the store) or "missing" (the iOS keywords field, which Apple never publishes: we only know it if the user gave it to us). fields[].key stays "subtitle" on Google Play, where the store calls that field the short description: use the store\'s name when you talk to the user. fields[].text is TRUNCATED to a preview and fields[].truncated says so; the full text is on list_applications. '
         + 'targeting.keywords[].verdict is "reachable", "ambitious" or "out-of-reach"; traffic and difficulty are both 0-100. targeting.ungraded counts searched terms we have no competition data for; targeting.unsearched counts words nobody types, listed in unsearched_words. phrases[] lists the searched PHRASES the listing forms across its indexed fields (text, traffic 0-100, words with the field each comes from): a word nobody types alone still earns coverage when it completes one, and removing it breaks the phrase. targeting.assessable is false when the listing holds no searched term at all, and then there is no targeting to judge. '
         + 'report is null on an app the audit has never reached, which is not a score of zero. '
-        + 'The audit is kept up to date automatically, so this reads a stored result and answers in milliseconds: call it as often as you need. For visibility over time instead, use get_app_score_history; to score a listing that does not exist yet, use simulate_metadata.',
+        + 'The audit is kept up to date automatically, so this reads a stored result and answers in milliseconds; each call is still one API request, so read it once per conversation rather than again after each step. For visibility over time instead, use get_app_score_history; to score a listing that does not exist yet, use simulate_metadata.',
       inputSchema: {
         app_id: z
           .string()
@@ -709,12 +727,12 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Check listing metadata',
       description:
-        'Check draft listing text against the stores\' own rules, before spending a run measuring it. Per field: the length as the STORE counts it (UTF-16 code units, which is not what a character count gives you in most languages), the limit, what is left, and warnings[]. '
+        'Use this when the user writes or asks you to write a title, subtitle, short description, description or iOS keywords field, to check it against the store\'s length limits and rules before anything else. Check draft listing text against the stores\' own rules, before spending a run measuring it. Per field: the length as the STORE counts it (UTF-16 code units: an emoji costs 2, and text with combining marks is longer than it looks), the limit, what is left, and warnings[]. '
         + 'warnings[].level is "error" (the store would refuse this as it stands), "warning" (it costs you something, or a reviewer may object) or "info" (worth knowing, often counter-intuitive: emoji are allowed in a Google Play description but banned in the app name). warnings[].rule names the policy when one fired: "price", "ranking", "play-program", "call-to-action", "kids", "rival-platform", or null for a limit or formatting warning. '
         + 'THE TWO STORES ARE NOT SYMMETRICAL, and this is the most actionable thing the tool tells you: Google NAMES forbidden words and rejects, so the same term is an error there; Apple publishes no list and a reviewer decides, so it is a warning. A draft can be perfectly valid on one store and refused on the other. '
         + '`valid` is false only when at least one field carries an ERROR: a draft can be valid and still carry warnings worth acting on, so read them. `notes[]` carries anything wrong with the request itself, such as sending a keywords field to Google Play, which has none. '
         + 'On the iOS keywords field it also returns keywords{terms, duplicates, too_short, phrases, wasted_on_spaces, wasted_on_duplicates}: phrases are multi-word entries, which Apple splits apart and recombines itself, so they gain nothing over their words. '
-        + 'It is pure arithmetic over the text you pass, with no store lookup, so it answers instantly: run it on every draft you write, in a loop if that helps, and call simulate_metadata only once it comes back valid.',
+        + 'It is pure arithmetic over the text you pass, with no store lookup, so it answers instantly. Each call is still one API request: send every field of a draft in one call, and call simulate_metadata only once it comes back valid.',
       inputSchema: {
         store: STORE_SCHEMA,
         title: z.string().optional().describe('App name'),
@@ -744,7 +762,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Simulate listing metadata',
       description:
-        'Score a listing that does not exist yet, on the same engine that audits the real ones, and see the gain or loss against the app\'s current score. '
+        'Use this when the user wants to know whether a draft title, subtitle or keywords field would do better than their current listing, or how a listing for a new app would score. Score a listing that does not exist yet, on the same engine that audits the real ones, and see the gain or loss against the app\'s current score. '
         + 'WITH app_id: every field you leave out is read from that app\'s live listing AND its real context (rating, screenshots, age, languages), so { app_id, title } is a complete request and the delta is meaningful. This is the mode to use to answer "is my draft better than my listing". '
         + 'WITHOUT app_id: you must pass store, country and lang, and the context defaults to a listing NOBODY HAS PUBLISHED: no rating, no screenshot, one language. That deliberately floors the appeal axis, so the global score is NOT comparable to a real app\'s score and you must not present it as one. Compare the coverage axis instead, or pass `context` yourself to describe the app you have in mind. `context` works in both modes: any key you send overrides, any key you omit keeps the app\'s value (or the blank default). '
         + 'Returns app (null without app_id), aso_health with the three axes and the tier, delta against the app\'s stored score (null for a draft from scratch, and each axis is independently null when it was never computed), flags[], lost_phrases[] (with app_id: the searched phrases the live listing forms that the draft breaks, with the words it dropped and the app\'s rank when it tracks the phrase; the score alone does not warn about these, so always report them), the saved run, and notes[] for anything wrong with the request that did not stop it (a kw_field sent for a Google Play listing, which has none, is ignored and reported there). '
@@ -812,7 +830,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List metadata simulations',
       description:
-        'List the listing drafts already scored on this account, newest first, whether they were run from here or from the Metadata Simulator in the dashboard. Each row holds the draft TITLE ONLY, its market, the score it reached with the three axes, the app score it was measured against, whether it differed from the live listing, and how many times it has been re-run. It does NOT carry the subtitle, keywords field or description: pass a row\'s "id" to get_metadata_simulation to read a draft in full. Use this to find a past score without re-running it.',
+        'Use this when the user asks about listing drafts they already scored. List the listing drafts already scored on this account, newest first, whether they were run from here or from the Metadata Simulator in the dashboard. Each row holds the draft TITLE ONLY, its market, the score it reached with the three axes, the app score it was measured against, whether it differed from the live listing, and how many times it has been re-run. It does NOT carry the subtitle, keywords field or description: pass a row\'s "id" to get_metadata_simulation to read a draft in full. Use this to find a past score without re-running it.',
       inputSchema: {
         page: PAGE_SCHEMA,
         per_page: PER_PAGE_HISTORY_SCHEMA,
@@ -833,7 +851,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get a metadata simulation',
       description:
-        'Read one saved listing draft in full: the four fields it was scored on, the context it assumed, the score it reached, and the findings behind it. This is what list_metadata_simulations cannot carry, and it is what makes a past run worth picking up: the text is here. Pass the "id" of a row from list_metadata_simulations, or the "saved.id" a simulate_metadata call returned. Read-only and instant.',
+        'Use this when the user wants to read one listing draft they already scored, in full. Read one saved listing draft in full: the four fields it was scored on, the context it assumed, the score it reached, and the findings behind it. This is what list_metadata_simulations cannot carry, and it is what makes a past run worth picking up: the text is here. Pass the "id" of a row from list_metadata_simulations, or the "saved.id" a simulate_metadata call returned. Read-only and instant.',
       inputSchema: {
         id: z
           .string()
@@ -849,7 +867,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List competitors',
       description:
-        'List competitor tracking pairs. Each pair holds your app (id, app_id, title, icon, store only) and the competitor app with its full store metadata (title, description, url, icon, screenshots, developer_name, genre, version, score, ratings), plus both apps\' visibility scores (app_score vs competitor_score, 0-100) for direct ASO comparison. Use list_applications to get the full metadata of your own app.',
+        'Use this when the user asks how their app compares with the competitors they follow. List competitor tracking pairs. Each pair holds your app (id, app_id, title, icon, store only) and the competitor app with its full store metadata (title, description, url, icon, screenshots, developer_name, genre, version, score, ratings), plus both apps\' visibility scores (app_score vs competitor_score, 0-100) for direct ASO comparison. Use list_applications to get the full metadata of your own app.',
       inputSchema: {
         app_id: z
           .string()
@@ -867,7 +885,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Add a competitor',
       description:
-        'Add a competitor app to one of your applications, identified by the competitor\'s store bundle ID. The competitor metadata is fetched from the store and ranking entries are backfilled for every keyword tracked on the main app.',
+        'Use this when the user names a rival app and agrees to follow it next to theirs. Add a competitor app to one of your applications, identified by the competitor\'s store bundle ID. The competitor metadata is fetched from the store and ranking entries are backfilled for every keyword tracked on the main app.',
       inputSchema: {
         app_id: z
           .number()
@@ -904,7 +922,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Remove a competitor',
       description:
-        'Remove a competitor relationship by its internal relation ID (the `id` field returned by list_competitors or add_competitor — note that this is the relation row id, not the competitor app id).',
+        'Use this when the user asks to stop following a competitor. Remove a competitor relationship by its internal relation ID (the `id` field returned by list_competitors or add_competitor; note that this is the relation row id, not the competitor app id).',
       inputSchema: {
         relation_id: z
           .string()
@@ -926,7 +944,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get store autocomplete suggestions',
       description:
-        'Fetch autocomplete suggestions from the App Store or Google Play for a given prefix (1-60 characters). Useful to discover what users are searching for that starts with a given seed. Consumes one autocomplete query and one API request.',
+        'Use this when the user wants to know what people type in App Store or Google Play search, to find keyword ideas from a seed word. Fetch autocomplete suggestions from the App Store or Google Play for a given prefix (1-60 characters). Useful to discover what users are searching for that starts with a given seed. Consumes one autocomplete query and one API request.',
       inputSchema: {
         store: STORE_SCHEMA,
         country: COUNTRY_SCHEMA,
@@ -955,7 +973,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List autocomplete history',
       description:
-        'List the autocomplete queries you have previously run, with the prefix, store, country, lang, suggestion count and last query date.',
+        'Use this when the user asks about autocomplete searches they already ran. List the autocomplete queries you have previously run, with the prefix, store, country, lang, suggestion count and last query date.',
       inputSchema: {
         page: PAGE_SCHEMA,
         per_page: PER_PAGE_HISTORY_SCHEMA,
@@ -973,7 +991,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Run a niche analysis',
       description:
-        'Run a niche analysis on a topic: discovers relevant keywords, clusters them into sub-niches, and scores each cluster\'s opportunity. Returns clusters with their keywords, opportunity scores, intent type, and an app concept suggestion. Cache hits (recent identical analyses, less than 7 days old) are returned instantly without consuming the niche analysis quota. Fresh analyses can take a few minutes.',
+        'Use this when the user asks for keyword ideas on a topic, which sub-niches are open, or whether an app idea has room on the stores. Run a niche analysis on a topic: discovers relevant keywords, clusters them into sub-niches, and scores each cluster\'s opportunity. Returns clusters with their keywords, opportunity scores, intent type, and an app concept suggestion. Cache hits (recent identical analyses, less than 7 days old) are returned instantly without consuming the niche analysis quota. Fresh analyses can take a few minutes.',
       inputSchema: {
         topic: z
           .string()
@@ -1001,7 +1019,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List niche analyses',
       description:
-        'List the niche analyses previously run, with topic, store, country, lang, cluster count, keyword count, top opportunity score and creation date. Paginated through page and per_page. Read-only: it re-reads work already done, so call it before run_niche_analysis to check whether a topic was already covered. It returns summary rows only, not the clusters and keywords themselves.',
+        'Use this when the user asks about niche analyses they already ran, and before running a new one on a topic. List the niche analyses previously run, with topic, store, country, lang, cluster count, keyword count, top opportunity score and creation date. Paginated through page and per_page. Read-only: it re-reads work already done, so call it before run_niche_analysis to check whether a topic was already covered. It returns summary rows only, not the clusters and keywords themselves.',
       inputSchema: {
         page: PAGE_SCHEMA,
         per_page: PER_PAGE_HISTORY_SCHEMA,
@@ -1019,7 +1037,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get store top charts',
       description:
-        'Get a store top-chart ranking (App Store or Google Play) for a country, category and collection, with daily rank movement. Returns the snapshot date and ranked apps (rank, app_id, apple_id, title, developer, icon, rating, price, currency, delta vs. yesterday, is_new). Category: pass "OVERALL" (default) for the overall chart, or a store category value (iTunes genre id e.g. "6014" for Games, or a Google Play category e.g. "GAME"). Collection: free (default), paid, or grossing.',
+        'Use this when the user asks which apps top the App Store or Google Play charts in a country or category, or which apps are climbing. Get a store top-chart ranking (App Store or Google Play) for a country, category and collection, with daily rank movement. Returns the snapshot date and ranked apps (rank, app_id, apple_id, title, developer, icon, rating, price, currency, delta vs. yesterday, is_new). Category: pass "OVERALL" (default) for the overall chart, or a store category value (iTunes genre id e.g. "6014" for Games, or a Google Play category e.g. "GAME"). Collection: free (default), paid, or grossing.',
       inputSchema: {
         store: STORE_SCHEMA,
         country: COUNTRY_SCHEMA,
@@ -1050,7 +1068,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List top chart categories',
       description:
-        'List the categories and collections supported by the top_charts tool, per store. Use a returned category "key" (e.g. "OVERALL" for the overall chart, or a store value like "6014" / "GAME") and a collection (free, paid, grossing) as inputs to top_charts.',
+        'Use this to find the category value top_charts expects. List the categories and collections supported by the top_charts tool, per store. Use a returned category "key" (e.g. "OVERALL" for the overall chart, or a store value like "6014" / "GAME") and a collection (free, paid, grossing) as inputs to top_charts.',
       inputSchema: {
         store: z
           .enum(['GPLAY', 'ITUNES'])
@@ -1068,7 +1086,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get account usage',
       description:
-        'Get current account usage and plan limits: number of applications, keywords, competitors, keyword inspections, niche analyses, autocomplete queries and metadata simulations used vs. allowed, plus API request count for the current billing period.',
+        'Use this when the user asks what their Applyra plan includes or how much of it they used. Get current account usage and plan limits: number of applications, keywords, competitors, keyword inspections, niche analyses, autocomplete queries and metadata simulations used vs. allowed, plus API request count for the current billing period.',
       annotations: READ_ONLY,
     },
     async () => jsonResponse(await callApi('/account/usage'))
@@ -1101,7 +1119,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List AI Visibility apps',
       description:
-        'AI Visibility asks ChatGPT and Gemini the user\'s prompts (questions their users ask) every day in each market and records whether the answers name the user\'s app. Lists its apps: id (the ai_app_id of the other AI tools), engines, markets, prompts, competitors, latest answers date, store ids, applications (numeric ids for the keyword tools). meta.prompt_quota: active prompts vs plan limit. Read-only.',
+        'Use this first when the user asks whether ChatGPT or Gemini recommend their app. AI Visibility asks ChatGPT and Gemini the user\'s prompts (questions their users ask) every day in each market and records whether the answers name the user\'s app. Lists its apps: id (the ai_app_id of the other AI tools), engines, markets, prompts, competitors, latest answers date, store ids, applications (numeric ids for the keyword tools). meta.prompt_quota: active prompts vs plan limit. Read-only.',
       annotations: READ_ONLY,
     },
     async () => jsonResponse(await callApi('/ai-visibility/apps'))
@@ -1112,7 +1130,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get AI visibility',
       description:
-        'Is AI recommending the app, vs the previous window. summary: answers (refusals and prompts naming the app left out), visibility (% naming it), share_of_voice (% of all app mentions), position (average rank among the apps named, 1 = first), citation_rate (% citing its pages), change (points; negative position change = better). Also by_engine, by_market, leaderboard (the app and its competitors; followed_in: a competitor followed in those markets only, its rate still counting every market of the view), trend; latest_scan (prompts gained, lost, and new ones naming it, in the latest daily scan) without engine and country only. Read-only.',
+        'Use this when the user asks how often AI assistants recommend their app, and how that changed. Is AI recommending the app, vs the previous window. summary: answers (refusals and prompts naming the app left out), visibility (% naming it), share_of_voice (% of all app mentions), position (average rank among the apps named, 1 = first), citation_rate (% citing its pages), change (points; negative position change = better). Also by_engine, by_market, leaderboard (the app and its competitors; followed_in: a competitor followed in those markets only, its rate still counting every market of the view), trend; latest_scan (prompts gained, lost, and new ones naming it, in the latest daily scan) without engine and country only. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         ...AI_SCOPE,
@@ -1130,7 +1148,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List AI answers',
       description:
-        'The answers, newest first: id, date, engine, country, prompt_id (texts in `prompts`), named and rank (absent when the question names the app: see named_in_prompt), apps (the app and competitors named, in order), own_page_cited, store_page_cited, tone (toward the app, or `app`), search (web/memory), declined. E.g. where ChatGPT recommends a competitor and not the app: engine=chatgpt, app=<competitor>, outcome=missing. Full text: get_ai_answer. Read-only.',
+        'Use this when the user asks what ChatGPT or Gemini answered to their prompts. The answers, newest first: id, date, engine, country, prompt_id (texts in `prompts`), named and rank (absent when the question names the app: see named_in_prompt), apps (the app and competitors named, in order), own_page_cited, store_page_cited, tone (toward the app, or `app`), search (web/memory), declined. E.g. where ChatGPT recommends a competitor and not the app: engine=chatgpt, app=<competitor>, outcome=missing. Full text: get_ai_answer. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         ...AI_SCOPE,
@@ -1158,7 +1176,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get an AI answer',
       description:
-        'One answer in full: prompt, the engine\'s text, the tracked apps it named in order with the tone toward each, pages cited (url, type, passage used), web_searches, follow_ups. answer_id from list_ai_answers or get_ai_sentiment quotes. Read-only.',
+        'Use this to read one AI answer in full. One answer in full: prompt, the engine\'s text, the tracked apps it named in order with the tone toward each, pages cited (url, type, passage used), web_searches, follow_ups. answer_id from list_ai_answers or get_ai_sentiment quotes. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         answer_id: z.number().int().positive(),
@@ -1173,7 +1191,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get AI sentiment',
       description:
-        'What the answers say about the app, or a competitor (`app`). summary and by_engine: net tone (-100 to 100, % positive minus % negative) with counts. apps: each tracked app\'s net tone and top drawbacks. drawbacks: what is held against it, with a quote. criticised, praised: excerpts. by_prompt: prompts treating it worst. when_asked_about_it: answers to direct questions about it. Prompt texts in `prompts`. Read-only.',
+        'Use this when the user asks what AI assistants say about their app or a competitor, good or bad. What the answers say about the app, or a competitor (`app`). summary and by_engine: net tone (-100 to 100, % positive minus % negative) with counts. apps: each tracked app\'s net tone and top drawbacks. drawbacks: what is held against it, with a quote. criticised, praised: excerpts. by_prompt: prompts treating it worst. when_asked_about_it: answers to direct questions about it. Prompt texts in `prompts`. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         ...AI_SCOPE,
@@ -1189,7 +1207,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get AI citations',
       description:
-        'The pages the answers cite. citation_rate: % of answers citing the app\'s pages (summary, by_engine). source_types: share of news, review, forum, social, competitor, own, store, other. apps: whose pages are cited. domains, pages: the most cited. store_pages: store listings cited. domain=<host>: that domain\'s pages. Read-only.',
+        'Use this when the user asks which web pages AI assistants cite when they answer. The pages the answers cite. citation_rate: % of answers citing the app\'s pages (summary, by_engine). source_types: share of news, review, forum, social, competitor, own, store, other. apps: whose pages are cited. domains, pages: the most cited. store_pages: store listings cited. domain=<host>: that domain\'s pages. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         ...AI_SCOPE,
@@ -1207,7 +1225,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get AI opportunities',
       description:
-        'Where the app can gain ground, vs the previous window. within_reach: prompts one engine names it on and another not (missing), or ranks it third or lower (rank), with who is named instead and pages to get on. won: prompts won since. pages_to_get_on: pages cited in answers leaving it out. keywords_chatgpt_searched: ChatGPT\'s searches as store keywords (times_searched); to track one, track_keywords takes its application_id (as app_id), store, country, lang. named_instead: tracked competitors. Prompt texts in `prompts`. Read-only.',
+        'Use this when the user asks how to get their app recommended more often by AI assistants. Where the app can gain ground, vs the previous window. within_reach: prompts one engine names it on and another not (missing), or ranks it third or lower (rank), with who is named instead and pages to get on. won: prompts won since. pages_to_get_on: pages cited in answers leaving it out. keywords_chatgpt_searched: ChatGPT\'s searches as store keywords (times_searched); to track one, track_keywords takes its application_id (as app_id), store, country, lang. named_instead: tracked competitors. Prompt texts in `prompts`. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         ...AI_SCOPE,
@@ -1223,7 +1241,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List AI prompts',
       description:
-        'The app\'s prompts, each asked to ChatGPT and Gemini daily in one market: id, text, country, lang, category, status (active, paused, paused_by_plan), and over the window answers, visibility (% naming the app), latest outcome per engine. Managed in the Applyra dashboard only. Read-only.',
+        'Use this when the user asks which questions AI Visibility asks the assistants for their app. The app\'s prompts, each asked to ChatGPT and Gemini daily in one market: id, text, country, lang, category, status (active, paused, paused_by_plan), and over the window answers, visibility (% naming the app), latest outcome per engine. Managed in the Applyra dashboard only. Read-only.',
       inputSchema: {
         ai_app_id: AI_APP_ID,
         ...AI_SCOPE,
