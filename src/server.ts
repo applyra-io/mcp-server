@@ -97,7 +97,19 @@ const LIMIT_MESSAGES: Record<string, string> = {
   AI_VISIBILITY_NOT_INCLUDED: 'AI Visibility, which tracks what ChatGPT and Gemini say about the user\'s apps, is not included in this account\'s plan.',
 };
 
-export function planLimitResult(status: number, body: unknown): Record<string, unknown> | null {
+/**
+ * The wait a rate-limited call is told to respect, from the API's `Retry-After`
+ * (whole seconds). Bounded by the longest limiter window behind RATE_LIMITED
+ * (the metadata simulation's five minutes), and 5 s when the header is missing
+ * or unreadable, as for a busy account.
+ */
+function retryAfterSeconds(header: string | null | undefined): number {
+  const seconds = Number(header);
+  if (!header || !Number.isFinite(seconds) || seconds <= 0) return 5;
+  return Math.min(300, Math.ceil(seconds));
+}
+
+export function planLimitResult(status: number, body: unknown, retryAfter?: string | null): Record<string, unknown> | null {
   const payload = (body ?? {}) as {
     error?: unknown;
     code?: unknown;
@@ -124,6 +136,20 @@ export function planLimitResult(status: number, body: unknown): Record<string, u
       busy: true,
       message: 'Another request of this kind is still running on this account. Wait a few seconds, then try again.',
       retry_after_seconds: 5,
+    };
+  }
+
+  // Too many calls in a short time: the API's per-second and per-minute limits,
+  // and the metadata simulation's own. Thrown, it read as a broken tool and the
+  // assistant retried at once, which only hit the limit again. The general
+  // limit refuses before the request is counted; a simulation refused by its
+  // own limit has already used one, hence a single retry, after the wait.
+  if (status === 429 && code === 'RATE_LIMITED') {
+    return {
+      done: false,
+      code,
+      message: 'This Applyra account sent too many requests in a short time. Wait retry_after_seconds, then make the calls one at a time.',
+      retry_after_seconds: retryAfterSeconds(retryAfter),
     };
   }
 
@@ -172,7 +198,7 @@ const SERVER_INSTRUCTIONS = [
   'A user with no published app yet can still research: inspect_keyword, run_autocomplete and run_niche_analysis need no tracked app.',
   'When the user has just connected Applyra or asks what it can do, do not stop at a description of the tools: call list_applications and propose the first step from what it returns.',
   'For whether ChatGPT and Gemini recommend the user\'s apps (AI Visibility), start with list_ai_visibility_apps and pass its ids as ai_app_id.',
-  'When a tool answers with done: false, tell the user in plain words what it says. Retry only an answer marked busy, once, after retry_after_seconds; any other refusal will not change on a retry.',
+  'When a tool answers with done: false, tell the user in plain words what it says. Retry only an answer that gives retry_after_seconds (busy, or code RATE_LIMITED), once, after waiting that long; any other refusal will not change on a retry.',
 ].join(' ');
 
 /** Added to an empty list_applications answer, where a new account starts. */
@@ -278,7 +304,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     }
 
     if (!response.ok) {
-      const limited = planLimitResult(response.status, responseBody);
+      const limited = planLimitResult(response.status, responseBody, response.headers.get('Retry-After'));
       if (limited) return limited;
       throw new Error(`Applyra API error (${response.status}): ${describeError(responseBody, response.statusText)}`);
     }
@@ -436,7 +462,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get keyword rank history',
       description:
-        'Use this when the user asks how a tracked keyword\'s rank moved over time, or why their app dropped or climbed on a search term. Get the daily rank history of one tracked keyword, with one series per app that tracks it. Returns keyword, store, country, lang, the resolved from/to dates, and apps[] entries holding app_id, app_title and history[] of { date (YYYY-MM-DD), rank }, one entry per day a ranking run measured: rank is null on days the app did not rank, and a day not measured yet (today before the daily update) is omitted. Each app entry also has events { notes[], app_updates[], store_updates[] } over the range: the user\'s notes on the app, its updates detected, and the store algorithm updates of the keyword\'s market, what may explain a move. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass keyword_id from list_keywords, and app_id to narrow the output to one app. For the visibility of a whole app rather than one keyword, use get_app_score_history.',
+        'Use this when the user asks how a tracked keyword\'s rank moved over time, or why their app dropped or climbed on a search term. Get the daily rank history of one tracked keyword, with one series per app that tracks it. Returns keyword, store, country, lang, the resolved from/to dates, and apps[] entries holding app_id, app_title and history[] of { date (YYYY-MM-DD), rank }, one entry per day a ranking run measured: rank is null on days the app did not rank, and a day not measured yet (today before the daily update) is omitted. Each app entry also has events { notes[], app_updates[], in_app_events[], store_updates[] } over the range: the user\'s notes on the app, its updates detected, the store events its listing ran (App Store In-App Events, Google Play promotional content) ({ id, name, short_description, badge, badge_label, start, end, withdrawn, image_url }), and the store algorithm updates of the keyword\'s market, what may explain a move. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass keyword_id from list_keywords, and app_id to narrow the output to one app. For the visibility of a whole app rather than one keyword, use get_app_score_history.',
       inputSchema: {
         keyword_id: z
           .string()
@@ -566,7 +592,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Get visibility score history',
       description:
-        'Use this when the user asks how their app\'s overall search visibility evolved, or whether it dropped across the board. Get the daily visibility score history of one application. The visibility score (0-100) summarises how discoverable the app is across a stable set of keywords from its niche, the same set over time, so two dates are directly comparable. Returns app_id, app_title, the resolved from/to dates, and history[] of { date (YYYY-MM-DD), score }, where score is null on days with no snapshot, plus events { notes[], app_updates[], store_updates[] } over the range: the user\'s notes, the app updates detected and the store algorithm updates of its market, what may explain a move. To measure what followed each event, use compare_events. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass the numeric internal ID from list_applications, not the store bundle ID. For one keyword rank over time, use get_keyword_rank_history.',
+        'Use this when the user asks how their app\'s overall search visibility evolved, or whether it dropped across the board. Get the daily visibility score history of one application. The visibility score (0-100) summarises how discoverable the app is across a stable set of keywords from its niche, the same set over time, so two dates are directly comparable. Returns app_id, app_title, the resolved from/to dates, and history[] of { date (YYYY-MM-DD), score }, where score is null on days with no snapshot, plus events { notes[], app_updates[], in_app_events[], store_updates[] } over the range: the user\'s notes, the app updates detected, the store events its listing ran (App Store In-App Events, Google Play promotional content) ({ id, name, short_description, badge, badge_label, start, end, withdrawn, image_url }; badge is the event type, such as challenge or major_update on the App Store, event or offer on Google Play, null for a type the store added since, which badge_label, the store\'s own wording, still names) and the store algorithm updates of its market, what may explain a move. To measure what followed each event, use compare_events; for every event of a listing with its full description and status, list_in_app_events. Defaults to the last 30 days, shortened to the plan\'s history window. An explicit start date older than the plan\'s history returns a PLAN_LIMIT result; any request reaches back 400 days at most. Reversed dates are swapped and future dates are clamped to today. Pass the numeric internal ID from list_applications, not the store bundle ID. For one keyword rank over time, use get_keyword_rank_history.',
       inputSchema: {
         app_id: z
           .string()
@@ -595,7 +621,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'List notes',
       description:
-        'Use this when the user asks what they noted on their app\'s charts, or before comparing a change they made with what followed. List the notes on an application\'s charts: what the user did on a day ("launched a Reddit giveaway", "changed keywords"), to read the visibility and ranks against it. Returns app_id and notes[] of { id, number, day (YYYY-MM-DD), text, scope }, oldest first. number is the note\'s rank among all the app\'s notes, the number the charts print on its flag; scope is "app" for a note shown on every market of the app, "market" for one shown on this market only. Pass the numeric internal ID from list_applications. To see what followed each note, use compare_events. Read-only.',
+        'Use this when the user asks what they noted on their app\'s charts, or before comparing a change they made with what followed. List the notes on an application\'s charts: what the user did on a day ("launched a Reddit giveaway", "changed keywords"), to read the visibility and ranks against it. Returns app_id and notes[] of { id, number, day (YYYY-MM-DD), text, scope }, oldest first. number is the note\'s rank among all the app\'s notes, the number the charts print on its flag; scope is "app" for a note shown on every market of the app, "market" for one shown on this market only. Pass the numeric internal ID from list_applications. To see what followed each note, use compare_events; the store events of the app (In-App Events) are listed by list_in_app_events. Read-only.',
       inputSchema: {
         app_id: NUMERIC_ID.describe('The application internal ID (numeric, from list_applications results)'),
       },
@@ -661,7 +687,7 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
     {
       title: 'Compare before and after each event',
       description:
-        'Use this when the user asks whether a change they made, or an app update, helped or hurt their visibility or a keyword\'s rank. Measure what followed each event of an application: the user\'s notes and the app updates detected, newest first, over the last year. For each event, the average over the window days before against the same number of days after (the event day itself in neither): the app\'s visibility score (0-100, higher is better) by default, or with keyword_id, that keyword\'s rank for the app (lower is better, so a negative change means the app climbed; a day outside the top 100 counts as #101, and unranked_days says how many there were). Returns metric, window_days, history_start, total (how many events there are) and comparisons[] (the newest `limit`) of { day, notes[], app_updates[], before, after, change, locked, alongside }, where before/after hold { from, to, average, measured_days, pending_days (not measured yet), hidden_days (before the plan\'s history) }. alongside names the other notes, app updates and store algorithm updates inside the same days: a comparison describes what followed an event, not what caused it, so read it with them. Read-only.',
+        'Use this when the user asks whether a change they made, or an app update, helped or hurt their visibility or a keyword\'s rank. Measure what followed each event of an application: the user\'s notes, the app updates detected and the store events its listing ran (App Store In-App Events, Google Play promotional content) (compared from the day each one started), newest first, over the last year. For each event, the average over the window days before against the same number of days after (the event day itself in neither): the app\'s visibility score (0-100, higher is better) by default, or with keyword_id, that keyword\'s rank for the app (lower is better, so a negative change means the app climbed; a day outside the top 100 counts as #101, and unranked_days says how many there were). Returns metric, window_days, history_start, total (how many events there are) and comparisons[] (the newest `limit`) of { day, notes[], app_updates[], in_app_events[], before, after, change, locked, alongside }, where before/after hold { from, to, average, measured_days, pending_days (not measured yet), hidden_days (before the plan\'s history) }. alongside names the other notes, app updates, In-App Events and store algorithm updates inside the same days: a comparison describes what followed an event, not what caused it, so read it with them. Read-only.',
       inputSchema: {
         app_id: NUMERIC_ID.describe('The application internal ID (numeric, from list_applications results)'),
         keyword_id: NUMERIC_ID.optional().describe(
@@ -685,6 +711,25 @@ export function createApplyraServer({ baseUrl, headers, version }: ApplyraServer
           params: buildParams({ window, limit }),
         })
       )
+  );
+
+  registerTool(
+    'list_in_app_events',
+    {
+      title: 'List In-App Events',
+      description:
+        'Use this when the user asks what a competitor, or their own app, is promoting on the store, or how often it runs events. List the events a listing ran on the store, latest start first: App Store In-App Events and Google Play promotional content ("Events & offers"), as Applyra\'s daily read of the listing saw them, kept after they end. Works for the user\'s own apps and for the competitors they follow, which is how to see what a competitor is promoting now, what is coming, and how often it runs events. Returns app_id, app_title, store, country and events[] of { id, name, short_description, long_description, badge, badge_label, status, start, end, starts_at, ends_at, image_url }: badge is the event type (App Store: challenge, competition, live_event, major_update, new_season, premiere, special_event; Google Play: event, offer, major_update), null for a type the store added since, which badge_label, the store\'s own wording, still names; status is upcoming, running, ended or withdrawn (pulled before its planned end: ends_at is then when it was pulled, or the planned end of one pulled before it started); start and end are the run days (YYYY-MM-DD, both included), starts_at and ends_at the exact instants. Pass the numeric internal ID from list_applications, or a competitor\'s competitor.id from list_competitors. To measure what followed each event of the user\'s own app, use compare_events. Read-only.',
+      inputSchema: {
+        app_id: NUMERIC_ID.describe('The internal ID (numeric) of one of your applications (list_applications) or of a competitor (competitor.id in list_competitors)'),
+        limit: z
+          .string()
+          .regex(/^\d+$/)
+          .optional()
+          .describe('How many events, latest start first: 1 to 100, default 40'),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ app_id, limit }) => jsonResponse(await callApi(`/applications/${app_id}/in-app-events`, { params: buildParams({ limit }) }))
   );
 
   registerTool(
