@@ -75,7 +75,8 @@ Pick the narrowest workflow that answers the question: a question about one fiel
 
 ## What moved
 
-1. `list_keywords` for the app: current rank, the apps just ahead and behind, the top 5.
+1. `list_keywords` for the app: current rank, the apps just ahead and behind, the top 5, and a `verdict`
+   that says why a keyword is not ranked.
 2. `get_keyword_rank_history` on the keywords that moved, with the `keyword_id` from `list_keywords`.
    It covers the last 30 days unless a range is given, shortened to the plan's history (7 days on the
    free plan).
@@ -114,6 +115,10 @@ Pick the narrowest workflow that answers the question: a question about one fiel
    forbid it.
 7. Propose a short list, with the store and country of each number. Track it with `track_keywords`
    (up to 20 per call) once the user agrees.
+8. `track_keywords` answers with a `verdict` for each keyword. Tell the user which ones are `too_hard`
+   (out of reach for now) or `not_in_listing` (with the `missing_words`), then offer the `suggestions`
+   it returns: searches the listing already covers, within the app's reach. On the App Store, ask
+   whether the missing words are in the keywords field before calling them missing.
 
 ## Rewriting a listing
 

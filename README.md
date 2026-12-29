@@ -122,8 +122,8 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 |------|-------------|
 | `list_applications` | List tracked apps with store metadata, ratings, keyword count and ASO Health scores |
 | `add_application` | Track a new application by its store bundle ID. Fetches store metadata and computes the initial visibility score |
-| `list_keywords` | Tracked keywords with current rank, favorite flag, difficulty/traffic scores |
-| `track_keywords` | Track up to 20 new keywords for an application in a single call |
+| `list_keywords` | Tracked keywords with current rank, why the others are not ranked, favorite flag, difficulty/traffic scores |
+| `track_keywords` | Track up to 20 new keywords for an application in a single call, with a verdict on each and other searches within the app's reach |
 | `untrack_keyword` | Stop tracking a keyword for an application (soft delete) |
 | `set_keyword_favorite` | Mark or unmark a tracked keyword as favorite for a specific app |
 | `inspect_keyword` | Deep-analyze any keyword: difficulty, traffic, KEI, top 20 apps, related keywords |

@@ -3,7 +3,41 @@
   "mcpServers": {
     "applyra": {
       "type": "streamable-http",
-      "url": "https://www.applyra.io/api/mcp"
+      "url": "https://www.applyra.io/api/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationServerBase": "https://auth.applyra.io/auth/v1",
+            "authorizationUrl": "https://auth.applyra.io/auth/v1/oauth/authorize",
+            "tokenUrl": "https://auth.applyra.io/auth/v1/oauth/token",
+            "resource": "https://www.applyra.io/api/mcp",
+            "client": {
+              "mode": "provided",
+              "clientId": "1292ec47-b0c7-4c66-842e-3635e4ef0b4f",
+              "tokenEndpointAuthMethod": "none"
+            },
+            "baseScopes": [],
+            "defaultScopes": [
+              "openid",
+              "email",
+              "offline_access",
+              "profile",
+              "phone"
+            ],
+            "oidcEnabled": true,
+            "oidcScopesSupported": [
+              "email",
+              "offline_access",
+              "openid",
+              "phone",
+              "profile"
+            ],
+            "oidcConfigurationUrl": "https://auth.applyra.io/auth/v1/.well-known/openid-configuration",
+            "oidcUserinfoEndpoint": "https://auth.applyra.io/auth/v1/oauth/userinfo"
+          }
+        }
+      }
     }
   }
 }
